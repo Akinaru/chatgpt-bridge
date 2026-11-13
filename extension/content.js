@@ -285,7 +285,21 @@ async function run(job) {
       const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
       set.call(box, text);
       box.dispatchEvent(new Event('input', {bubbles: true}));
-    } else document.execCommand('insertText', false, text);
+    } else {
+      // ChatGPT keeps a draft in the composer (an unsent or stopped message comes back as text): insertText APPENDS,
+      // so an old prompt would be sent glued to the new one. Empty the composer first, then check what it holds.
+      if ((box.innerText || '').trim()) {
+        document.execCommand('selectAll', false, null);
+        document.execCommand('delete', false, null);
+        await sleep(300);
+      }
+      if ((box.innerText || '').trim()) throw new Error('composer not empty (old draft could not be cleared): prompt NOT sent');
+      document.execCommand('insertText', false, text);
+      await sleep(300);
+      // the editor may reformat lists, so compare sizes, not exact text: clearly longer = an old draft is mixed in
+      const size = (s) => s.replace(/\s+/g, '').length;
+      if (size(box.innerText || '') > size(text) * 1.15 + 20) throw new Error('composer holds more text than the prompt (old draft mixed in): prompt NOT sent');
+    }
     await sleep(800);
     const effort = await ensureEffort(job.effort || 'high');
     say('thinking effort:', effort);
