@@ -21,7 +21,7 @@ fs.mkdirSync(DIR, {recursive: true});
 const chats = fs.existsSync(CHATS) ? JSON.parse(fs.readFileSync(CHATS, 'utf8')) : {};
 const saveChats = () => fs.writeFileSync(CHATS, JSON.stringify(chats, null, 1));
 
-/** id → {id, prompt, refs, topic, status: waiting|running|done|error, step, image, chatUrl, error, at} */
+/** id → {id, label, prompt, refs, topic, status: waiting|running|done|error, step, image, chatUrl, error, at} */
 const jobs = new Map();
 let seq = 0;
 const control = {reload: false};
@@ -48,12 +48,34 @@ const history = fs.existsSync(HISTORY) ? JSON.parse(fs.readFileSync(HISTORY, 'ut
 const SETTINGS = path.join(DIR, 'settings.json');
 const settings = {effort: 'high', autoOpenTab: true, newChat: false, ...(fs.existsSync(SETTINGS) ? JSON.parse(fs.readFileSync(SETTINGS, 'utf8')) : {})};
 function remember(j) {
-  const h = {id: j.id, sends: j.sends || 0, topic: j.topic, kind: j.ask ? 'ask' : j.grab ? 'grab' : j.capture ? 'capture' : 'image', status: j.status, error: j.error, chatUrl: j.chatUrl, prompt: (j.prompt || '').slice(0, 140), refs: (j.refs || []).length, created: j.created, ended: Date.now(), image: j.file ? path.basename(j.file) : null};
+  const h = {id: j.id, label: j.label, sends: j.sends || 0, topic: j.topic, kind: kindOf(j), status: j.status, error: j.error, chatUrl: j.chatUrl, prompt: (j.prompt || '').slice(0, 140), refs: (j.refs || []).length, created: j.created, ended: Date.now(), image: j.file ? path.basename(j.file) : null};
   history.unshift(h);
   history.splice(50);
   fs.writeFileSync(HISTORY, JSON.stringify(history, null, 1));
 }
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+const active = (j) => ['waiting', 'running'].includes(j.status);
+const kindOf = (j) => (j.ask ? 'ask' : j.grab ? 'grab' : j.capture || j.dom ? 'capture' : 'image');
+/**
+ * A new prompt starts: everything kept for the finished jobs is deleted (result files on disk, references and results
+ * in memory), so the disk never fills up with old pictures. Only the text of the history stays.
+ */
+function sweep() {
+  const keep = new Set([...jobs.values()].filter(active).map((j) => j.id));
+  for (const f of fs.readdirSync(IMAGES)) if (!keep.has(f.split(/[.-]/)[0])) fs.rmSync(path.join(IMAGES, f), {force: true});
+  for (const j of jobs.values()) {
+    if (keep.has(j.id)) continue;
+    j.refs = [];
+    j.payload = null;
+    // its submit.mjs reads the result within 2 s of the end: after a minute nobody needs it any more
+    if (Date.now() - j.at > 60000) j.image = undefined;
+  }
+  for (const h of history) h.image = null;
+  fs.writeFileSync(HISTORY, JSON.stringify(history, null, 1));
+}
+/** What the panel shows of a job (never the pictures themselves: they are fetched by URL). */
+const brief = (j) => ({id: j.id, label: j.label, topic: j.topic, kind: kindOf(j), ask: !!j.ask, prompt: (j.prompt || '').slice(0, 400), refs: (j.refs || []).length});
+const TYPES = {png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', txt: 'text/plain; charset=utf-8'};
 
 function send(res, code, body) {
   res.writeHead(code, {'content-type': 'application/json'});
@@ -93,18 +115,21 @@ createServer(async (req, res) => {
   try {
     if (req.method === 'POST' && p === '/jobs') {
       const b = await body(req);
-      if (!b.prompt && !b.grab && !b.capture) return send(res, 400, {error: 'prompt required'});
+      if (!b.prompt && !b.grab && !b.capture && !b.dom) return send(res, 400, {error: 'prompt required'});
       if (paused) return send(res, 409, {error: `bridge paused: ${paused.reason}`, paused});
       // the same request already queued or running (a retried script): reuse it, never generate twice
-      const sig = JSON.stringify([b.prompt ?? '', b.topic ?? null, b.chat ?? null, (b.refs ?? []).map((r) => (r.data ?? '').length), !!b.grab, Number(b.back) || 1, !!b.ask]);
-      const same = [...jobs.values()].find((j) => j.sig === sig && ['waiting', 'running'].includes(j.status));
+      const sig = JSON.stringify([b.prompt ?? '', b.topic ?? null, b.chat ?? null, (b.refs ?? []).map((r) => (r.data ?? '').length), !!b.grab, Number(b.back) || 1, !!b.ask, b.dom ?? null]);
+      const same = [...jobs.values()].find((j) => j.sig === sig && active(j));
       if (same) {
         log('duplicate request, reusing', same.id);
         return send(res, 200, {id: same.id, duplicate: true});
       }
+      sweep();
       const id = `j${Date.now().toString(36)}${(++seq).toString(36)}`;
-      jobs.set(id, {id, prompt: b.prompt, refs: b.refs ?? [], topic: b.topic ?? null, chat: b.chat ?? null, mode: b.mode ?? 'here', grab: !!b.grab, back: Number(b.back) || 1, capture: !!b.capture, ask: !!b.ask, sig, sends: 0, status: 'waiting', step: '', at: Date.now(), created: Date.now()});
-      log('job', id, b.topic ? `topic=${b.topic}` : '(new chat)', `${(b.refs ?? []).length} refs`);
+      // label: a few words that say what this job makes, shown in the panel (given by the caller)
+      const label = String(b.label || b.topic || 'sans nom').slice(0, 80);
+      jobs.set(id, {id, label, prompt: b.prompt, refs: b.refs ?? [], topic: b.topic ?? null, chat: b.chat ?? null, mode: b.mode ?? 'here', grab: !!b.grab, back: Number(b.back) || 1, capture: !!b.capture, dom: b.dom ? String(b.dom) : null, ask: !!b.ask, sig, sends: 0, status: 'waiting', step: '', at: Date.now(), created: Date.now()});
+      log('job', id, `« ${label} »`, b.topic ? `topic=${b.topic}` : '(new chat)', `${(b.refs ?? []).length} refs`);
       return send(res, 200, {id});
     }
     const m = /^\/jobs\/(j[a-z0-9]+)$/.exec(p);
@@ -115,15 +140,17 @@ createServer(async (req, res) => {
     }
     if (req.method === 'DELETE' && m) {
       const j = jobs.get(m[1]);
-      if (j && ['waiting', 'running'].includes(j.status)) Object.assign(j, {status: 'error', error: 'cancelled', at: Date.now()}), remember(j);
+      if (j && active(j)) Object.assign(j, {status: 'error', error: 'cancelled', at: Date.now()}), remember(j);
       return send(res, 200, {ok: true});
     }
     if (p === '/ext/status') {
       const r = running();
       return send(res, 200, {
         waiting: waiting().length,
-        queue: waiting().map((j) => ({id: j.id, topic: j.topic, prompt: (j.prompt || '').slice(0, 80)})),
-        running: r ? {id: r.id, step: r.step, topic: r.topic, ask: !!r.ask, since: r.started ?? r.at, prompt: (r.prompt || '').slice(0, 80)} : null,
+        queue: waiting().map(brief),
+        running: r ? {...brief(r), step: r.step, since: r.started ?? r.at} : null,
+        // the last finished job; refs = how many of its references are still in memory (none after the next prompt)
+        last: history[0] ? {...history[0], refs: jobs.get(history[0].id)?.refs.length ?? 0} : null,
         extensionSeen: Date.now() - lastPoll < 20000,
         paused,
         worker,
@@ -155,10 +182,18 @@ createServer(async (req, res) => {
       return send(res, 200, {alive: !!j && j.status === 'running'});
     }
     if (p === '/history') return send(res, 200, {history, topics: chats, settings});
-    const im = /^\/images\/(j[a-z0-9]+\.(png|jpg|webp))$/.exec(p);
+    const im = /^\/images\/(j[a-z0-9]+\.(png|jpg|webp|txt))$/.exec(p);
     if (im && fs.existsSync(path.join(IMAGES, im[1]))) {
-      res.writeHead(200, {'content-type': im[2] === 'jpg' ? 'image/jpeg' : `image/${im[2]}`});
+      res.writeHead(200, {'content-type': TYPES[im[2]], 'cache-control': 'max-age=3600'});
       return res.end(fs.readFileSync(path.join(IMAGES, im[1])));
+    }
+    // a reference of a job still in memory (the panel shows them next to the label)
+    const rf = /^\/jobs\/(j[a-z0-9]+)\/refs\/(\d+)$/.exec(p);
+    if (rf) {
+      const [head, b64] = String(jobs.get(rf[1])?.refs[Number(rf[2])]?.data ?? '').split(',');
+      if (!b64) return send(res, 404, {error: 'no such reference'});
+      res.writeHead(200, {'content-type': /data:([^;]+)/.exec(head)?.[1] ?? 'image/png', 'cache-control': 'max-age=3600'});
+      return res.end(Buffer.from(b64, 'base64'));
     }
     if (req.method === 'POST' && p === '/settings') {
       Object.assign(settings, await body(req));
@@ -210,7 +245,7 @@ createServer(async (req, res) => {
       log('start', j.id);
       // where: an explicit conversation, the topic's conversation, a new one, or the tab's current one (default)
       const chatUrl = j.chat || (j.topic && chats[j.topic]) || null;
-      j.payload = {id: j.id, prompt: j.prompt, refs: j.refs, grab: j.grab, back: j.back, capture: j.capture, ask: j.ask, effort: settings.effort, chatUrl, mode: chatUrl ? 'chat' : j.topic || settings.newChat ? 'new' : j.mode};
+      j.payload = {id: j.id, prompt: j.prompt, refs: j.refs, grab: j.grab, back: j.back, capture: j.capture, dom: j.dom, ask: j.ask, effort: settings.effort, chatUrl, mode: chatUrl ? 'chat' : j.topic || settings.newChat ? 'new' : j.mode};
       return send(res, 200, {job: j.payload});
     }
     // the tab reloads while opening a conversation: it asks again for its running job (too big for sessionStorage)

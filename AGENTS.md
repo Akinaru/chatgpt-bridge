@@ -24,8 +24,11 @@ user to switch before sending anything.
    ```
 2. Run:
    ```bash
-   node bridge/submit.mjs job out.png --topic <style>
+   node bridge/submit.mjs job out.png --topic <style> --label "<what this makes>"
    ```
+   - **Always give `--label`**: a few words that say what you are launching (e.g. `"Coffres remplis de billets"`,
+     `"Avis sur le rig du pingouin"`). The owner reads it in the extension's side panel, next to the reference
+     images and the prompt. Without it the panel shows the job folder's name.
    - Use **one topic per style** (e.g. `ui`, `characters`, `symbols`): the same topic reuses the same ChatGPT conversation, so the style stays consistent.
    - It prints the steps (`upload`, `generating`, `download`) and exits 0 with the image saved, or 1 with `ERREUR: …`.
    - It can take 1 to 3 minutes. Run it in the background and wait; do not poll the tab.
@@ -35,7 +38,7 @@ user to switch before sending anything.
 ## Ask for a review (text answer)
 ChatGPT is also a good image critic. Before showing a picture to the user, ask it:
 ```bash
-node bridge/submit.mjs job answer.txt --ask --topic <style>-review
+node bridge/submit.mjs job answer.txt --ask --topic <style>-review --label "<what is reviewed>"
 ```
 Same job folder (`prompt.txt` = the question, `refs/` = the images to judge). The written answer is saved in
 `answer.txt`. A thinking model can reason for several minutes before writing: the job waits up to 25 min and the tab reports a
@@ -75,10 +78,13 @@ Review lessons (grumpy-mole, 2026-11-12):
 - **References are checked after sending**: if our message shows fewer images than `refs/`, ChatGPT is stopped and the
   job fails (`message sent with n/m references`).
 - **Pause**: when ChatGPT is logged out or says the quota is reached, the bridge pauses and refuses every job
-  (`submit.mjs` exits 4 with `pont en pause`). Tell the user; only they resume it (popup button « Reprendre », or
+  (`submit.mjs` exits 4 with `pont en pause`). Tell the user; only they resume it (panel button « Reprendre », or
   `curl -X POST http://127.0.0.1:3777/resume`). Never resume on your own.
+- **Every new prompt deletes the pictures of the previous jobs** (`~/.aki-chatgpt/images/`, references and results in
+  the bridge's memory): the bridge keeps nothing but the text of its history. Your result is the file `submit.mjs`
+  wrote (`out.png`): keep that one, never count on the bridge's copy.
 - An image that arrives after its job was cancelled is still saved in `~/.aki-chatgpt/images/<id>-late.png` (it was
-  paid with quota). The popup history shows `⚠ n envois` when a job sent more than one message.
+  paid with quota). Copy it before you submit anything else: the next prompt deletes it. The panel history shows `⚠ n envois` when a job sent more than one message.
 - Chrome is never brought to the front: the working tab is woken by a message. Put the ChatGPT tab in its own Chrome
   window, not minimised, so the browser does not slow it down.
 
@@ -91,7 +97,8 @@ Review lessons (grumpy-mole, 2026-11-12):
 | `message sent with n/m references` | Check the `refs/` files (format, size), then submit again once. |
 | `le pont ne répond plus` / `ne connaît plus ce job` | The bridge restarted. Fetch the image with `--grab` before submitting again. |
 | `timeout: file input` (files=N, all disabled) | ChatGPT's import limit. Wait (the user can see "patientez N minutes" on the attach button), then retry. |
-| an answer shows in the tab but the popup stays on « ChatGPT réfléchit » with 0 characters | The answer reader missed it (0.6.5 fixed the folded-prompt case: it now reads after the last « ChatGPT a dit : »). Tell the user, look at `content.js` `answer()`. |
+| an answer shows in the tab but the panel stays on « ChatGPT réfléchit » with 0 characters | The answer reader missed it (0.6.5 fixed the folded-prompt case: it now reads after the last « ChatGPT a dit : »). Tell the user, look at `content.js` `answer()`. |
+| a step reads nothing while the tab shows it (`user=0 assistant=0` in the heartbeat) | ChatGPT's markup changed. Save the live page with `node bridge/submit.mjs any-folder page.html --dom body --label "markup"` (no message is sent), find the new markers, update `SEL` in `extension/content.js`. ChatGPT also keeps the previous page hidden in the DOM: always read through `q` / `qa`, never `document.querySelector`. |
 | `timeout: composer`, `timeout: …` | ChatGPT's interface changed. Tell the user the selectors in `extension/content.js` (`SEL`) need updating. |
 
 Keep the volume low: this is the user's personal ChatGPT account.

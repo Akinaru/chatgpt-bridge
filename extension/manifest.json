@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Aki Labs · ChatGPT bridge",
-  "version": "0.7.1",
+  "version": "0.8.3",
   "description": "Generates images in an open ChatGPT tab for jobs queued by the local Aki Labs bridge (127.0.0.1 only).",
   "permissions": [
     "tabs",
     "storage",
     "scripting",
+    "sidePanel",
     "alarms"
   ],
   "host_permissions": [
@@ -28,7 +29,9 @@
     }
   ],
   "action": {
-    "default_title": "Aki Labs · ChatGPT bridge",
-    "default_popup": "popup.html"
+    "default_title": "Aki Labs · ChatGPT bridge"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
   }
 }

@@ -11,13 +11,28 @@ const SEL = {
   effort: 'button[data-composer-navigation-target="reasoning"]',
   stop: '[data-testid="stop-button"]',
   images: 'main img',
-  userTurn: '[data-message-author-role="user"]',
+  // ChatGPT's turn markup changes often: accept the old role attribute and the newer turn containers
+  // (2026-11-27 markup: our message is a [data-user-message-bubble], the answer is a [data-response-body])
+  userTurn: '[data-message-author-role="user"], article[data-turn="user"], [data-testid^="conversation-turn"][data-turn="user"], [data-user-message-bubble]',
+  asstTurn: '[data-message-author-role="assistant"], article[data-turn="assistant"], [data-testid^="conversation-turn"][data-turn="assistant"], [data-response-body]',
   generatedAlt: /generated image|image g[ée]n[ée]r[ée]e/i,
   attachmentAlt: /user attachment|pi[eè]ce jointe|attachment/i,
   login: '[data-testid="login-button"], a[href*="/auth/login"], button[data-testid="welcome-login-button"]',
   // ChatGPT says the quota is used up: the queue must stop (each new try would burn more)
   quota: /(reached|hit) (your|the) .{0,30}limit|image generation limit|limit (for|on) (image|creating)|usage cap|limite (de|d.)[^.]{0,40}(atteinte|image)|atteint (la|votre) limite|plus d.images? (pour le moment|aujourd)|réessayez (plus tard|dans)|try again (later|in \d)|upgrade to (plus|pro)/i,
 };
+/**
+ * ChatGPT keeps the page it showed before in the DOM, hidden (display: none), next to the live one: two <main>, two
+ * composers, and the old one frozen as it was (2026-11-27: an answer was never read, the bridge watched the hidden
+ * page still "thinking"). Every read of the page goes through q / qa, which skip the hidden page.
+ */
+const stale = (el) => {
+  if (el.closest('[data-app-shell-active-page="false"]')) return true;
+  const m = el.closest('main');
+  return !!m && m.getClientRects().length === 0;
+};
+const qa = (sel, root = document) => [...root.querySelectorAll(sel)].filter((e) => !stale(e));
+const q = (sel, root = document) => qa(sel, root)[0] ?? null;
 const JOB_KEY = 'aki-bridge-job';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (...a) => console.info('[aki-bridge]', ...a);
@@ -43,27 +58,29 @@ class Stop extends Error {
     this.pause = pause;
   }
 }
+/** The message did not leave the composer: nothing was sent, safe to clear and try again. */
+class NotSent extends Error {}
 /** Something that must stop the queue: logged out, or the quota message. */
 function blocker(answer = '') {
-  if (/^\/auth\b/.test(location.pathname) || (document.querySelector(SEL.login) && !document.querySelector(SEL.composer))) return new Stop('ChatGPT déconnecté : reconnecte-toi dans l’onglet, puis relance le pont (popup : Reprendre).', 'logged out');
+  if (/^\/auth\b/.test(location.pathname) || (q(SEL.login) && !q(SEL.composer))) return new Stop('ChatGPT déconnecté : reconnecte-toi dans l’onglet, puis relance le pont (popup : Reprendre).', 'logged out');
   // popups and banners on screen now, plus ChatGPT's answer to OUR message (never older messages of the chat)
-  const zones = [...document.querySelectorAll('[role="dialog"], [role="alert"]')];
+  const zones = [...qa('[role="dialog"], [role="alert"]')];
   const said = zones.map((z) => z.textContent || '').join(' ') + ' ' + answer;
   if (SEL.quota.test(said)) return new Stop(`quota ChatGPT atteint : ${said.match(SEL.quota)[0]}`, 'quota');
   return null;
 }
 /** Stop the answer ChatGPT is writing (used when the job is cancelled). */
 function stopChatGPT() {
-  const b = document.querySelector(SEL.stop);
+  const b = q(SEL.stop);
   if (b) b.click(), say('stop clicked');
   return !!b;
 }
 
 /** What the page looks like when a step fails (to adapt the selectors). */
 function probe() {
-  const ce = [...document.querySelectorAll('[contenteditable="true"], textarea')].slice(0, 5).map((e) => `${e.tagName.toLowerCase()}#${e.id}.${String(e.className).split(' ').slice(0, 2).join('.')}`);
-  const btn = [...document.querySelectorAll('button[data-testid]')].slice(0, 12).map((b) => b.dataset.testid);
-  return `url=${location.pathname} title=${document.title.slice(0, 40)} visible=${document.visibilityState} editors=[${ce.join(' | ')}] buttons=[${btn.join(',')}] files=${document.querySelectorAll('input[type=file]').length}`;
+  const ce = [...qa('[contenteditable="true"], textarea')].slice(0, 5).map((e) => `${e.tagName.toLowerCase()}#${e.id}.${String(e.className).split(' ').slice(0, 2).join('.')}`);
+  const btn = [...qa('button[data-testid]')].slice(0, 12).map((b) => b.dataset.testid);
+  return `url=${location.pathname} title=${document.title.slice(0, 40)} visible=${document.visibilityState} editors=[${ce.join(' | ')}] buttons=[${btn.join(',')}] files=${qa('input[type=file]').length}`;
 }
 
 async function waitFor(fn, ms, what) {
@@ -104,11 +121,27 @@ async function shrink(dataUrl, name, max = 1600) {
 
 /** Images that come after our last message in the page (ChatGPT echoes our references inside or near our turn). */
 function afterLastUserTurn(imgs) {
-  const turns = document.querySelectorAll(SEL.userTurn);
+  const turns = qa(SEL.userTurn);
   const last = turns[turns.length - 1];
   if (!last) return imgs;
   // the references are shown in our turn; the answer's images come after it in the page
-  return imgs.filter((i) => !last.contains(i) && last.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_FOLLOWING && !i.closest('[data-message-author-role="user"]'));
+  return imgs.filter((i) => !last.contains(i) && last.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_FOLLOWING && !i.closest(SEL.userTurn));
+}
+
+/**
+ * How many attachments our message shows. Old layout: pictures inside the message. 2026-11-27 layout: they sit just
+ * before the message bubble, each one a button labelled as an attachment with the picture inside, and no stable
+ * wrapper holds both. So: the pictures inside the message, or the attachment-labelled ones between the previous
+ * user message and the next one.
+ */
+function shownRefs(turn) {
+  const users = qa(SEL.userTurn);
+  const at = users.indexOf(turn);
+  const prev = users[at - 1];
+  const next = users[at + 1];
+  const after = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const mine = (sel, label) => qa(sel).filter((e) => SEL.attachmentAlt.test(label(e) || '') && !e.closest(SEL.asstTurn) && (!prev || after(prev, e)) && (!next || after(e, next))).length;
+  return Math.max(turn.querySelectorAll('img').length, mine('img', (i) => i.alt), mine('button', (b) => b.getAttribute('aria-label')));
 }
 
 /** Same width/height ratio as one of our references (ChatGPT may show them resized). */
@@ -138,12 +171,12 @@ function press(el) {
 /** Thinking effort of the composer (owner rule: always "high"). Returns the effort finally selected. */
 async function ensureEffort(level) {
   // The effort is a 3-step slider (Light · Medium · High) inside the model menu, moved with the arrow keys.
-  const btn = () => document.querySelector(SEL.effort);
+  const btn = () => q(SEL.effort);
   if (!btn()) return 'none';
   if (btn().dataset.selectedReasoningEffort === level) return level;
-  const slider = () => document.querySelector('[data-reasoning-slider="true"]');
-  const value = () => Number(document.querySelector('[data-model-picker-power-slider] [role="slider"], [role="slider"][aria-valuemax]')?.getAttribute('aria-valuenow') ?? -1);
-  const max = () => Number(document.querySelector('[role="slider"][aria-valuemax]')?.getAttribute('aria-valuemax') ?? 2);
+  const slider = () => q('[data-reasoning-slider="true"]');
+  const value = () => Number(q('[data-model-picker-power-slider] [role="slider"], [role="slider"][aria-valuemax]')?.getAttribute('aria-valuenow') ?? -1);
+  const max = () => Number(q('[role="slider"][aria-valuemax]')?.getAttribute('aria-valuemax') ?? 2);
   const o = {bubbles: true, cancelable: true, pointerType: 'mouse', button: 0, isPrimary: true, pointerId: 1};
   // open the menu: several ways, one at a time (a second one would close it again)
   const openers = [
@@ -169,7 +202,7 @@ async function ensureEffort(level) {
     const key = value() < target ? 'ArrowRight' : 'ArrowLeft';
     slider().focus();
     slider().dispatchEvent(new KeyboardEvent('keydown', {key, code: key, bubbles: true}));
-    const thumb = document.querySelector('[role="slider"][aria-valuemax]');
+    const thumb = q('[role="slider"][aria-valuemax]');
     thumb?.dispatchEvent(new KeyboardEvent('keydown', {key, code: key, bubbles: true}));
     await sleep(250);
   }
@@ -192,20 +225,27 @@ async function run(job) {
     location.href = target;
     return 'navigating';
   }
+  // dom: send back the HTML of one element of the page as it is now (to learn ChatGPT's markup when it changes)
+  if (job.dom) {
+    await progress(`dom ${job.dom}`);
+    const el = await waitFor(() => document.querySelector(job.dom), 15000, `element ${job.dom}`);
+    const html = el.outerHTML.replace(/(src|href)="(data|blob):[^"]*"/g, '$1="…"').replace(/<svg[\s\S]*?<\/svg>/g, '<svg/>');
+    return {image: 'data:text/html;base64,' + btoa(unescape(encodeURIComponent(html))), chatUrl: location.href.split('?')[0]};
+  }
   // capture: wait for the owner to open a menu by hand, then send its HTML back (to learn the selectors)
   if (job.capture) {
     await progress('capture: open the menu now');
-    const q = '[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper],[data-side]';
-    const el = await waitFor(() => document.querySelector(q), 60000, 'a menu opened by hand');
+    const menus = '[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper],[data-side]';
+    const el = await waitFor(() => document.querySelector(menus), 60000, 'a menu opened by hand');
     await sleep(400);
-    const html = [...document.querySelectorAll(q)].map((e) => e.outerHTML).join('\n\n');
+    const html = [...document.querySelectorAll(menus)].map((e) => e.outerHTML).join('\n\n');
     return {image: 'data:text/html;base64,' + btoa(unescape(encodeURIComponent(html))), chatUrl: location.href.split('?')[0], el: !!el};
   }
   // grab: no generation, just bring back the last generated image of this conversation
   if (job.grab) {
     await progress('grab');
     const img = await waitFor(() => {
-      const all0 = [...document.querySelectorAll(SEL.images)].filter((i) => i.complete && i.naturalWidth >= 512 && !SEL.attachmentAlt.test(i.alt || ''));
+      const all0 = [...qa(SEL.images)].filter((i) => i.complete && i.naturalWidth >= 512 && !SEL.attachmentAlt.test(i.alt || ''));
       const lab = all0.filter((i) => SEL.generatedAlt.test(i.alt || ''));
       const all = lab.length ? lab : afterLastUserTurn(all0);
       return all[all.length - (job.back || 1)];
@@ -213,7 +253,7 @@ async function run(job) {
     const blob = await (await fetch(img.src, {credentials: 'include'})).blob();
     return {image: await blobToDataUrl(blob), chatUrl: location.href.split('?')[0]};
   }
-  const box = await waitFor(() => document.querySelector(SEL.composer), 60000, 'composer');
+  const box = await waitFor(() => q(SEL.composer), 60000, 'composer');
   const b0 = blocker();
   if (b0) throw b0;
   const refNames = new Set((job.refs ?? []).map((r) => r.name));
@@ -227,14 +267,43 @@ async function run(job) {
     const imgs = a.querySelectorAll('img').length;
     const blobs = [...a.querySelectorAll('[style*="blob:"], [style*="background-image"]')].length;
     const chips = [...a.querySelectorAll('button')].filter((b) => /supprimer|remove|retirer/i.test(b.getAttribute('aria-label') || '')).length;
-    return Math.max(imgs, blobs, chips);
+    // newer layouts: the attachment shows its file name (text, alt, title or aria-label) whatever its markup
+    const html = a.outerHTML || '';
+    const named = [...refNames].filter((n) => n && html.includes(n)).length;
+    return Math.max(imgs, blobs, chips, named);
   };
+  /** The composer's text now (the editor can be re-created by ChatGPT: always read the current one). */
+  const composerText = () => {
+    const ed = q(SEL.composer);
+    return ed ? (ed.tagName === 'TEXTAREA' ? ed.value : ed.innerText || '').trim() : '';
+  };
+  /** Empty the composer: remove every attachment, then the text. Used before a job and after a message that did not leave. */
+  async function clearComposer() {
+    const a = composerArea();
+    for (const b of [...a.querySelectorAll('button')].filter((b) => /supprimer|remove|retirer|delete/i.test(b.getAttribute('aria-label') || ''))) {
+      b.click();
+      await sleep(250);
+    }
+    const ed = q(SEL.composer);
+    if (ed && composerText()) {
+      ed.focus();
+      if (ed.tagName === 'TEXTAREA') {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ed, '');
+        ed.dispatchEvent(new Event('input', {bubbles: true}));
+      } else {
+        document.execCommand('selectAll', false, null);
+        document.execCommand('delete', false, null);
+      }
+    }
+    await sleep(800);
+    say('composer cleared:', composerImgs(), 'attachments,', composerText().length, 'chars left');
+  }
 
   // 2. references: shrunk to 1600 px max (big files fail to upload), attached, then we wait until they show
   async function attach() {
     if (!job.refs?.length) return;
     await progress('upload');
-    const input = await waitFor(() => (() => { const all = [...document.querySelectorAll(SEL.fileInput)].filter((i) => !i.hasAttribute('capture')); return all.find((i) => i.multiple && /image/.test(i.accept || '') && !i.disabled) || all.find((i) => i.multiple && !i.disabled) || all.find((i) => !i.disabled) || null; })(), 20000, 'file input');
+    const input = await waitFor(() => (() => { const all = [...qa(SEL.fileInput)].filter((i) => !i.hasAttribute('capture')); return all.find((i) => i.multiple && /image/.test(i.accept || '') && !i.disabled) || all.find((i) => i.multiple && !i.disabled) || all.find((i) => !i.disabled) || null; })(), 20000, 'file input');
     const n0 = composerImgs();
     const dt = new DataTransfer();
     for (const [i, r] of job.refs.entries()) {
@@ -253,7 +322,7 @@ async function run(job) {
       input.dispatchEvent(new Event('change', {bubbles: true}));
       ok = await waitFor(() => composerImgs() - n0 >= job.refs.length, 60000, 'reference thumbnails').catch(() => false);
       if (!ok) {
-        const inputs = [...document.querySelectorAll('input[type="file"]')].map((i) => `${i.accept || '*'}${i.multiple ? '+m' : ''}`).join(' | ');
+        const inputs = [...qa('input[type="file"]')].map((i) => `${i.accept || '*'}${i.multiple ? '+m' : ''}`).join(' | ');
         await progress(`DEBUG upload failed: inputs=[${inputs}] area=${composerArea().tagName}.${(composerArea().className || '').toString().slice(0, 60)} html=${(composerArea().outerHTML || '').replace(/\s+/g, ' ').slice(0, 1500)}`);
         throw new Error(`references not attached (${composerImgs() - n0}/${job.refs.length} visible): prompt NOT sent`);
       }
@@ -306,13 +375,17 @@ async function run(job) {
     await progress(`effort ${effort}`);
     await progress('waiting uploads');
     const sendBtn = await waitFor(() => {
-      const b = document.querySelector(SEL.send);
+      const b = q(SEL.send);
       return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b;
     }, 180000, 'send button');
     if (aborted) throw new Stop('cancelled by the bridge');
-    before = new Set([...document.querySelectorAll(SEL.images)].map((i) => i.src));
-    const turns0 = document.querySelectorAll(SEL.userTurn).length;
+    before = new Set([...qa(SEL.images)].map((i) => i.src));
+    const turns0 = qa(SEL.userTurn).length;
     sendBtn.click();
+    // did it really leave? A sent message empties the composer. Our text still there after 20 s = NOT sent (the
+    // click did nothing): fail softly so the caller clears the composer and tries again. Never counted as a send.
+    const left = await waitFor(() => !composerText() || qa(SEL.userTurn).length > turns0, 20000, 'the message to leave the composer').catch(() => false);
+    if (!left) throw new NotSent('message still in the composer after clicking send');
     sentAt = Date.now();
     started = false;
     sends++;
@@ -320,11 +393,15 @@ async function run(job) {
     // the message really left with its references: our new turn shows them, else stop ChatGPT and fail
     if (withRefs && job.refs?.length) {
       const turn = await waitFor(() => {
-        const t = document.querySelectorAll(SEL.userTurn);
+        const t = qa(SEL.userTurn);
         return t.length > turns0 && t[t.length - 1];
       }, 30000, 'our message in the conversation').catch(() => null);
-      const n = turn ? turn.querySelectorAll('img').length : -1;
+      // the attachments are drawn a moment after the text: give them 20 s before calling them missing
+      if (turn) await waitFor(() => shownRefs(turn) >= job.refs.length, 20000, 'the references in our message').catch(() => {});
+      const n = turn ? shownRefs(turn) : -1;
       if (turn && n < job.refs.length) {
+        const block = turn.parentElement?.parentElement?.parentElement;
+        await progress(`DEBUG references not seen: connected=${turn.isConnected} users=${qa(SEL.userTurn).length} html=${(block?.outerHTML || '').replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/class="[^"]*"/g, '').replace(/\s+/g, ' ').slice(0, 1500)}`);
         stopChatGPT();
         throw new Error(`message sent with ${n}/${job.refs.length} references: ChatGPT stopped, job failed (nothing to retry by hand)`);
       }
@@ -336,8 +413,22 @@ async function run(job) {
   let sends = 0;
   let sentAt = 0;
   let started = false;
-  await attach();
-  await typeAndSend(job.prompt);
+  // send, checked: leftovers of an earlier try are removed first; a message that did not leave (references not
+  // attached, or still in the composer after the click) is cleared and the whole message is put back once more
+  for (let attempt = 1; ; attempt++) {
+    if (composerImgs() || composerText()) await clearComposer();
+    try {
+      await attach();
+      await typeAndSend(job.prompt);
+      break;
+    } catch (e) {
+      const notSent = e instanceof NotSent || /prompt NOT sent/.test(String(e.message));
+      if (!notSent || aborted) throw e;
+      await clearComposer();
+      if (attempt >= 2) throw new Error(`message NOT sent after ${attempt} tries (${e.message}); composer cleared`);
+      await progress(`not sent (${e.message}): composer cleared, trying again`);
+    }
+  }
 
   // ask mode: a text question about the attached images (a review). A thinking model can reason for many minutes
   // before writing: wait up to 25 min, report a detailed heartbeat every 20 s, return the written answer.
@@ -346,13 +437,13 @@ async function run(job) {
     const tail = (job.prompt || '').trim().split('\n').filter(Boolean).pop().slice(-60);
     // 1) the last assistant message after our message; 2) fallback: the page text after the end of our prompt
     const answer = () => {
-      const u = [...document.querySelectorAll(SEL.userTurn)];
+      const u = [...qa(SEL.userTurn)];
       const mine = u[u.length - 1];
-      const as = [...document.querySelectorAll('[data-message-author-role="assistant"]')]
+      const as = [...qa(SEL.asstTurn)]
         .filter((a) => !mine || mine.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING);
       const viaRole = as.map((a) => (a.innerText || '').trim()).filter(Boolean).join('\n\n');
       if (viaRole) return {txt: viaRole, how: 'role'};
-      const main = document.querySelector('main') || document.body;
+      const main = q('main') || document.body;
       const all = main.innerText || '';
       const at = tail ? all.lastIndexOf(tail) : -1;
       let rest;
@@ -364,6 +455,7 @@ async function run(job) {
         if (!m) return {txt: '', how: 'none'};
         rest = all.slice(m.index + m[0].length);
         rest = rest.replace(/ChatGPT (peut|can) (faire|make)[\s\S]*$/i, '').trim();
+        rest = rest.replace(/^(ChatGPT\s*)?(Modifier|Edit|Copier|Copy)\b\s*/i, '').trim();
         return {txt: rest, how: 'label'};
       }
       rest = rest.replace(/ChatGPT (peut|can) (faire|make)[\s\S]*$/i, '').trim();
@@ -372,12 +464,14 @@ async function run(job) {
     };
     // status lines ChatGPT shows while it works (thinking, analysing the image...): never an answer
     const STATUS = /^(effort de réflexion|reasoning effort|élevé|moyen|faible|étendu|high|medium|low|extended|analyse de l.image en cours|analyzing (the )?image|réflexion( en cours)?|thinking|reasoning|raisonnement|recherche( en cours)?|searching|réfléchi(t)? pendant .*|thought for .*|en train de .*|working|chargement.*|loading.*)\.*$/i;
-    const clean = (s) => s.split('\n').map((l) => l.trim()).filter((l) => l && !STATUS.test(l)).join('\n').trim();
+    // a status line comes twice on one line (the text and its shimmer copy): "Réflexion en coursRéflexion en cours"
+    const once = (l) => l.trim().replace(/^(.{4,}?)\1$/, '$1');
+    const clean = (s) => s.split('\n').map(once).filter((l) => l && !STATUS.test(l)).join('\n').trim();
     // ChatGPT is still working: stop button (several markups), or a status line is the last thing on the page
     const working = (raw) => {
-      if (document.querySelector(SEL.stop)) return true;
-      if ([...document.querySelectorAll('button')].some((b) => /^(stop|arrêter|stop generating|arrêter la génération|stop streaming)/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()))) return true;
-      const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+      if (q(SEL.stop)) return true;
+      if ([...qa('button')].some((b) => /^(stop|arrêter|stop generating|arrêter la génération|stop streaming)/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()))) return true;
+      const lines = raw.split('\n').map(once).filter(Boolean);
       return lines.length > 0 && STATUS.test(lines[lines.length - 1]);
     };
     let prev = '';
@@ -396,9 +490,10 @@ async function run(job) {
       const txt = clean(raw);
       if (Date.now() - lastBeat > 20000) {
         lastBeat = Date.now();
-        const nU = document.querySelectorAll(SEL.userTurn).length, nA = document.querySelectorAll('[data-message-author-role="assistant"]').length;
+        const nU = qa(SEL.userTurn).length, nA = qa(SEL.asstTurn).length;
         const peek = txt.replace(/\s+/g, ' ').slice(0, 50);
-        await progress(`answer ${txt.length} chars via ${how}${busyAns ? ', ChatGPT busy' : ''} · ${Math.round((Date.now() - t0) / 1000)} s · url=${location.pathname} hidden=${document.hidden} user=${nU} assistant=${nA} · « ${peek} »`);
+        const dom = `article=${qa('article').length} turn=${qa('[data-turn]').length} ctid=${qa('[data-testid^="conversation-turn"]').length} md=${qa('.markdown').length} role=${qa('[data-message-author-role]').length} bubble=${qa('[data-user-message-bubble]').length} body=${qa('[data-response-body]').length} main=${document.querySelectorAll('main').length}`;
+        await progress(`answer ${txt.length} chars via ${how}${busyAns ? ', ChatGPT busy' : ''} · ${Math.round((Date.now() - t0) / 1000)} s · url=${location.pathname} hidden=${document.hidden} user=${nU} assistant=${nA} · ${dom} · « ${peek} »`);
       }
       // done: real text (status lines removed), ChatGPT not working, unchanged for 10 s (30 s if it is short)
       if (txt && txt === prev && !busyAns) {
@@ -422,8 +517,8 @@ async function run(job) {
   let quietSince = 0;
   // ChatGPT's answer to OUR last message only (an older answer of the conversation must never be read as one)
   const lastAnswer = () => {
-    const a = document.querySelectorAll('[data-message-author-role="assistant"]');
-    const u = document.querySelectorAll(SEL.userTurn);
+    const a = qa(SEL.asstTurn);
+    const u = qa(SEL.userTurn);
     const ans = a[a.length - 1];
     const mine = u[u.length - 1];
     if (!ans || (mine && !(mine.compareDocumentPosition(ans) & Node.DOCUMENT_POSITION_FOLLOWING))) return '';
@@ -436,11 +531,12 @@ async function run(job) {
       stopChatGPT();
       throw new Stop('cancelled by the bridge');
     }
-    const busyGen = !!document.querySelector(SEL.stop);
+    // ChatGPT works: its stop button (several markups across versions)
+    const busyGen = !!q(SEL.stop) || [...qa('button')].some((b) => /^(stop|arrêter|stop generating|arrêter la génération|stop streaming)/i.test((b.getAttribute('aria-label') || '').trim()));
     if (busyGen) started = true;
     if (!started && Date.now() - sentAt < 45000) continue;
     // ChatGPT labels its images: alt "Generated image N" for results, "User attachment" for our references
-    const fresh = [...document.querySelectorAll(SEL.images)].filter((i) => !before.has(i.src) && i.complete && i.naturalWidth >= 512 && !SEL.attachmentAlt.test(i.alt || '') && !refNames.has(i.alt));
+    const fresh = [...qa(SEL.images)].filter((i) => !before.has(i.src) && i.complete && i.naturalWidth >= 512 && !SEL.attachmentAlt.test(i.alt || '') && !refNames.has(i.alt));
     const labelled = fresh.filter((i) => SEL.generatedAlt.test(i.alt || ''));
     const imgs = labelled.length ? labelled : afterLastUserTurn(fresh).filter((i) => !refSizes.has(`${i.naturalWidth}x${i.naturalHeight}`));
     const cand = imgs.length ? imgs[imgs.length - 1].src : null;
@@ -456,7 +552,7 @@ async function run(job) {
     }
     // no image yet and no stop button: image generation keeps going after the text answer ends (placeholder,
     // "Creating image…"), so only act on a real text reply: a question, a request for files, or a failure
-    const turns = document.querySelectorAll('[data-message-author-role="assistant"]');
+    const turns = qa(SEL.asstTurn);
     const lastTurn = turns[turns.length - 1];
     const inImage = !!lastTurn && (lastTurn.querySelector('img, canvas, [aria-busy="true"]') || /creating image|création de l.image|génération de l.image|generating image/i.test(lastTurn.textContent));
     if (inImage) {
@@ -466,13 +562,16 @@ async function run(job) {
     quietSince ||= Date.now();
     if (Date.now() - quietSince < 45000) continue;
     const said = lastAnswer();
+    // no text read at all: an image can take 2-3 min and the page's markup changes often (2026-11-25: an image came
+    // after 90 s while the bridge had already failed the job). An empty answer fails only after 4 min of silence.
+    if (!said && Date.now() - sentAt < 4 * 60000) continue;
     const bl = blocker(said);
     if (bl) throw bl;
     // Only ONE automatic retry, and only when ChatGPT clearly did not make an image: it asks for the references, or
     // it reports a failure with a retry button. A question or anything else fails the job: a blind re-send can make a
     // second image (and burn quota) when the first one is only slow to show.
     const askRefs = /joindre|joins|attach|upload|images? (de )?r[ée]f[ée]rence|reference images?/i.test(said);
-    const retry = [...document.querySelectorAll('button')].find((b) => /^(try again|réessayer|regenerate|régénérer)$/i.test(b.textContent.trim()));
+    const retry = [...qa('button')].find((b) => /^(try again|réessayer|regenerate|régénérer)$/i.test(b.textContent.trim()));
     const failed = retry && /fail|échou|error|erreur|went wrong|problème/i.test(said);
     if (retries >= 1 || !(askRefs || failed)) throw new Error(`ChatGPT answered without an image: ${said.slice(0, 300)}`);
     retries++;
@@ -492,7 +591,7 @@ async function run(job) {
     quietSince = 0;
   }
   if (!src) {
-    const all = [...document.querySelectorAll('main img')].slice(-6).map((i) => `${i.naturalWidth}x${i.naturalHeight} alt=${(i.alt || '').slice(0, 20)} user=${!!i.closest(SEL.userTurn)} src=${i.src.slice(0, 60)}`);
+    const all = [...qa('main img')].slice(-6).map((i) => `${i.naturalWidth}x${i.naturalHeight} alt=${(i.alt || '').slice(0, 20)} user=${!!i.closest(SEL.userTurn)} src=${i.src.slice(0, 60)}`);
     throw new Error(`timeout: no generated image — last images: ${all.join(' | ')}`);
   }
   await progress('download');

@@ -26,7 +26,7 @@ That's it.
 ## Use
 
 ```bash
-node bridge/submit.mjs <job folder> <output.png> [--topic <name>] [--new]
+node bridge/submit.mjs <job folder> <output.png> --label "<what this makes>" [--topic <name>] [--new]
 ```
 
 The job folder contains:
@@ -39,6 +39,7 @@ Options:
 
 | Option | What it does |
 |---|---|
+| `--label "<words>"` | A few words that say what is being made. Shown in the extension panel with the references and the prompt. |
 | `--topic <name>` | Reuses the conversation of that topic, so ChatGPT keeps the context. Use one topic per style, for example `ui`, `characters`, `symbols`. |
 | `--new` | Starts a new conversation. |
 | `--chat <url>` | Uses that exact conversation. |
@@ -53,14 +54,15 @@ node bridge/submit.mjs job out.png --topic test
 ```
 
 ## The extension panel
-Click the icon of the extension:
+Click the icon of the extension: the panel opens on the side of the browser (a popup in a browser without side panels).
+- **Current job**: its label, its reference images and its prompt, then its steps, the time elapsed and Cancel. When
+  nothing runs, the last result stays there until the next prompt.
 - **Working tab**: the ChatGPT tab that does the work. "Go" takes you to it, "+ New ChatGPT tab" opens one, "None" pauses everything.
-- **Current job**: its step, the time elapsed, Cancel, and the queue.
 - **Settings**:
   - thinking effort, Light, Medium or High (High by default);
   - a new conversation for every image;
   - opening a ChatGPT tab when none answers.
-- **Topics and history**: the last images with thumbnails, and links to the image and to the conversation.
+- **Topics and history**: the last jobs (text only) and links to their conversation.
 
 ## What it handles by itself
 - **References**: shrunk to 1600 px before upload; it waits until they are attached.
@@ -77,7 +79,7 @@ Click the icon of the extension:
 
 Data lives in `~/.aki-chatgpt/`:
 - `history.json`: the history;
-- `images/`: the images;
+- `images/`: the pictures of the last job only (every new prompt deletes the previous ones);
 - `chats.json`: the topics;
 - `settings.json`: the settings;
 - `worker.json`: the working tab.

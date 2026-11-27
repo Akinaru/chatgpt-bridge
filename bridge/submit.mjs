@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Sends one image job to the bridge and waits for the result.
- *   node bridge/submit.mjs <jobDir> <out.png> [--topic <name>]
+ *   node bridge/submit.mjs <jobDir> <out.png> --label "<what this makes>" [--topic <name>]
  *   node bridge/submit.mjs <jobDir> <answer.txt> --ask [--topic <name>]   text question about refs/ (image review)
  * <jobDir> holds prompt.txt and refs/ (attached in name order). Starts the bridge if it is not running.
  * Guard: if no ChatGPT tab answers, it says so (open Dia / Chrome with a chatgpt.com tab and the extension).
@@ -26,6 +26,8 @@ const flag = (k) => {
   return i >= 0;
 };
 const topic = opt('--topic');
+const labelArg = opt('--label');
+const dom = opt('--dom'); // a CSS selector: saves that element's HTML as it is in the tab (to learn ChatGPT's markup)
 const chat = opt('--chat');
 const mode = flag('--new') ? 'new' : 'here';
 const back = Number(opt('--back')) || 1;
@@ -34,9 +36,11 @@ const capture = flag('--capture');
 const ask = flag('--ask');
 const [jobDir, out] = argv;
 if (!jobDir || !out) {
-  console.log('usage: node bridge/submit.mjs <jobDir> <out.png> [--new | --chat <url> | --topic <name>] [--grab]');
+  console.log('usage: node bridge/submit.mjs <jobDir> <out.png> --label "<what this makes>" [--new | --chat <url> | --topic <name>] [--grab] [--ask]');
   process.exit(2);
 }
+// shown in the extension panel; without --label, the job folder's name
+const label = labelArg || path.basename(path.resolve(jobDir));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
@@ -55,10 +59,10 @@ if (!(await up())) {
   log('bridge started on', BRIDGE);
 }
 
-const prompt = grab || capture ? '' : fs.readFileSync(path.join(jobDir, 'prompt.txt'), 'utf8').trim();
+const prompt = grab || capture || dom ? '' : fs.readFileSync(path.join(jobDir, 'prompt.txt'), 'utf8').trim();
 const refDir = path.join(jobDir, 'refs');
 const MIME = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp'};
-const refs = !grab && !capture && fs.existsSync(refDir)
+const refs = !grab && !capture && !dom && fs.existsSync(refDir)
   ? fs.readdirSync(refDir).filter((f) => MIME[path.extname(f).toLowerCase()]).sort().map((f) => ({name: f, data: `data:${MIME[path.extname(f).toLowerCase()]};base64,${fs.readFileSync(path.join(refDir, f)).toString('base64')}`}))
   : [];
 // guard: a tab must be chosen (never work in someone's conversation by surprise)
@@ -74,13 +78,13 @@ if (st.paused) {
   console.error('Rien n’est envoyé. Quand c’est réglé : bouton « Reprendre » dans la popup, ou curl -X POST http://127.0.0.1:3777/resume');
   process.exit(4);
 }
-const created = await (await fetch(`${BRIDGE}/jobs`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({prompt, refs, topic, chat, mode, grab, back, capture, ask})})).json();
+const created = await (await fetch(`${BRIDGE}/jobs`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({label, prompt, refs, topic, chat, mode, grab, back, capture, dom, ask})})).json();
 if (created.error) {
   console.error('ERREUR :', created.error);
   process.exit(4);
 }
 const {id} = created;
-log('job', id, created.duplicate ? '(même demande déjà en cours : on l’attend, pas de 2e image)' : '', topic ? `topic « ${topic} »` : '(new conversation)', `${refs.length} refs`);
+log('job', id, `« ${label} »`, created.duplicate ? '(même demande déjà en cours : on l’attend, pas de 2e image)' : '', topic ? `topic « ${topic} »` : '(new conversation)', `${refs.length} refs`);
 // this script stopped (Ctrl-C, killed by an agent): cancel the job, so the tab stops instead of generating in the dark
 let finished = false;
 const cancel = async (sig) => {

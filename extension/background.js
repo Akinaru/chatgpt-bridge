@@ -3,6 +3,11 @@
 const BRIDGE = 'http://127.0.0.1:3777';
 let lastSeen = 0;
 
+// The icon opens the panel on the side of the browser (like Claude's extension). A browser without the side panel
+// API shows the same page as a popup.
+if (chrome.sidePanel) chrome.sidePanel.setPanelBehavior({openPanelOnActionClick: true}).catch((e) => console.warn('[aki-bridge] side panel', String(e)));
+else chrome.action.setPopup({popup: 'panel.html?popup'});
+
 async function call(path, body) {
   const r = await fetch(BRIDGE + path, body ? {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)} : {});
   if (!r.ok) throw new Error(`bridge ${path}: ${r.status}`);
