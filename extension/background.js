@@ -27,7 +27,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       } else if (msg.type === 'getjob') {
         reply({ok: true, job: (await call(`/ext/job/${msg.id}`)).job});
       } else if (msg.type === 'progress') {
-        await call(`/ext/progress/${msg.id}`, {step: msg.step, sent: !!msg.sent});
+        await call(`/ext/progress/${msg.id}`, {step: msg.step, sent: !!msg.sent, stage: msg.stage});
         reply({ok: true});
       } else if (msg.type === 'result') {
         await call(`/ext/result/${msg.id}`, {image: msg.image, chatUrl: msg.chatUrl, error: msg.error, pause: msg.pause});

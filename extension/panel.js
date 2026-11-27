@@ -25,14 +25,30 @@ function put(el, html) {
   el.innerHTML = html;
 }
 
-const ASK_STEPS = ['Prompt envoyé', 'ChatGPT réfléchit', 'Réponse en cours d’écriture', 'Réponse reçue'];
-const IMG_STEPS = ['Prompt envoyé', 'ChatGPT génère l’image', 'Récupération de l’image', 'Image reçue'];
+const ASK_STEPS = ['Envoi du prompt', 'ChatGPT réfléchit', 'Réponse en cours d’écriture', 'Réponse reçue'];
+const IMG_STEPS = ['Envoi du prompt', 'ChatGPT génère l’image', 'Récupération de l’image', 'Image reçue'];
 const KIND = {image: 'Image', ask: 'Question', grab: 'Récupération', capture: 'Capture'};
 const LATE_MS = 5 * 60000;
 const ICON = {
   image: '<svg class="ico" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><circle cx="9" cy="10" r="1.6"/><path d="M4.5 17l4.5-4 3.5 3 2.5-2 4.5 4"/></svg>',
   ask: '<svg class="ico" viewBox="0 0 24 24"><path d="M5 18.5l.8-3A7.5 7.5 0 1 1 9 18.2z"/></svg>',
+  text: '<svg class="ico" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3.5"/><path d="M7.5 10h9M7.5 14h5.5"/></svg>',
+  sent: '<svg class="ico" viewBox="0 0 24 24"><path d="M20.5 3.5L10 14M20.5 3.5l-6.3 17-4.2-6.5-6.5-4.2z"/></svg>',
 };
+
+/**
+ * Where the message is, to see at once where a send blocks: references seen in ChatGPT's composer (count), text
+ * typed, message gone. Each one is done, current (the one being waited for) or to come.
+ */
+function sendTrail(r) {
+  if (r.kind !== 'image' && r.kind !== 'ask') return '';
+  const s = r.stage ?? {refs: 0, typed: false, sent: false};
+  const done = [s.sent || s.refs >= r.refs, s.sent || s.typed, s.sent];
+  const cur = done.indexOf(false);
+  const item = (i, icon, text) => `<span class="${done[i] ? 'done' : i === cur ? 'cur' : ''}">${icon}${text}</span>`;
+  const refs = r.refs ? `${s.sent ? r.refs : s.refs}/${r.refs}` : '0';
+  return `<div class="trail">${item(0, ICON.image, refs)}${item(1, ICON.text, 'Texte')}${item(2, ICON.sent, 'Envoyé')}</div>`;
+}
 
 /** Reads the bridge step text: kind (ask / image), step index, characters read in the tab, last words read. */
 function phase(step) {
@@ -101,6 +117,7 @@ function renderNow() {
     ? `<div class="hint">Si l’onglet ChatGPT montre déjà la réponse alors qu’ici c’est encore « ChatGPT réfléchit », la lecture a raté : dis-le à Claude.</div>`
     : '';
   put($('now'), `${jobHead(r, '<span class="time" id="clock"></span>')}
+    ${sendTrail(r)}
     <ol class="steps">${steps.map((s, i) => `<li class="${i < p.i ? 'done' : i === p.i ? 'cur' : ''}">${s}</li>`).join('')}</ol>
     ${read}${hint}
     <div class="row"><button class="primary" data-goto="${status.worker ?? ''}">Voir l’onglet</button><button class="danger" data-cancel="${r.id}">Annuler</button></div>`);

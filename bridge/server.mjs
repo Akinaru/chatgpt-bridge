@@ -148,7 +148,7 @@ createServer(async (req, res) => {
       return send(res, 200, {
         waiting: waiting().length,
         queue: waiting().map(brief),
-        running: r ? {...brief(r), step: r.step, since: r.started ?? r.at} : null,
+        running: r ? {...brief(r), step: r.step, stage: r.stage ?? null, since: r.started ?? r.at} : null,
         // the last finished job; refs = how many of its references are still in memory (none after the next prompt)
         last: history[0] ? {...history[0], refs: jobs.get(history[0].id)?.refs.length ?? 0} : null,
         extensionSeen: Date.now() - lastPoll < 20000,
@@ -259,7 +259,8 @@ createServer(async (req, res) => {
       const b = await body(req);
       const j = jobs.get(pr[1]);
       lastPoll = Date.now(); // news from the working tab: it is alive
-      if (j) (j.step = b.step), (j.at = Date.now()), log(j.id, b.step); // any news from the tab keeps the job alive
+      if (j) (j.step = b.step), (j.at = Date.now()), log(j.id, b.step);
+      if (j && b.stage) j.stage = b.stage; // {refs, typed, sent}: where the message is, shown in the panel // any news from the tab keeps the job alive
       if (j && b.sent) j.sends = (j.sends || 0) + 1; // one more message sent to ChatGPT (each one can make an image)
       return send(res, 200, {ok: true});
     }

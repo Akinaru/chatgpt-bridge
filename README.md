@@ -55,7 +55,8 @@ node bridge/submit.mjs job out.png --topic test
 
 ## The extension panel
 Click the icon of the extension: the panel opens on the side of the browser (a popup in a browser without side panels).
-- **Current job**: its label, its reference images and its prompt, then its steps, the time elapsed and Cancel. When
+- **Current job**: its label, its reference images and its prompt, then where the message is (references seen in ChatGPT's composer `n/m`, text typed, sent: a send that blocks shows
+  where), its steps, the time elapsed and Cancel. When
   nothing runs, the last result stays there until the next prompt.
 - **Working tab**: the ChatGPT tab that does the work. "Go" takes you to it, "+ New ChatGPT tab" opens one, "None" pauses everything.
 - **Settings**:

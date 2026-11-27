@@ -215,7 +215,9 @@ async function ensureEffort(level) {
 }
 
 async function run(job) {
-  const progress = (step) => send({type: 'progress', id: job.id, step});
+  // where the message is, for the panel: references seen in the composer, text typed, message gone
+  const stage = {refs: 0, typed: false, sent: false};
+  const progress = (step) => send({type: 'progress', id: job.id, step, stage});
   // 1. right conversation: a given one (chat), a fresh one (new), or the one open in this tab (here)
   const here = location.href.split('?')[0];
   const target = job.mode === 'chat' ? job.chatUrl : job.mode === 'new' ? 'https://chatgpt.com/' : null;
@@ -314,13 +316,19 @@ async function run(job) {
     }
     input.files = dt.files;
     input.dispatchEvent(new Event('change', {bubbles: true}));
-    let ok = await waitFor(() => composerImgs() - n0 >= job.refs.length, 90000, 'reference thumbnails').catch(() => false);
+    // the panel counts the references as they show up in the composer
+    const seen = () => {
+      const n = Math.max(0, Math.min(job.refs.length, composerImgs() - n0));
+      if (n !== stage.refs) (stage.refs = n), progress('upload');
+      return n >= job.refs.length;
+    };
+    let ok = await waitFor(seen, 90000, 'reference thumbnails').catch(() => false);
     if (!ok) {
       // never send a prompt without its references: one more try, then the job fails (the agent retries it)
       say('only', composerImgs() - n0, 'of', job.refs.length, 'references visible; attaching again');
       input.files = dt.files;
       input.dispatchEvent(new Event('change', {bubbles: true}));
-      ok = await waitFor(() => composerImgs() - n0 >= job.refs.length, 60000, 'reference thumbnails').catch(() => false);
+      ok = await waitFor(seen, 60000, 'reference thumbnails').catch(() => false);
       if (!ok) {
         const inputs = [...qa('input[type="file"]')].map((i) => `${i.accept || '*'}${i.multiple ? '+m' : ''}`).join(' | ');
         await progress(`DEBUG upload failed: inputs=[${inputs}] area=${composerArea().tagName}.${(composerArea().className || '').toString().slice(0, 60)} html=${(composerArea().outerHTML || '').replace(/\s+/g, ' ').slice(0, 1500)}`);
@@ -370,6 +378,7 @@ async function run(job) {
       if (size(box.innerText || '') > size(text) * 1.15 + 20) throw new Error('composer holds more text than the prompt (old draft mixed in): prompt NOT sent');
     }
     await sleep(800);
+    stage.typed = true;
     const effort = await ensureEffort(job.effort || 'high');
     say('thinking effort:', effort);
     await progress(`effort ${effort}`);
@@ -389,7 +398,8 @@ async function run(job) {
     sentAt = Date.now();
     started = false;
     sends++;
-    await send({type: 'progress', id: job.id, step: `generating (message ${sends})`, sent: true});
+    stage.sent = true;
+    await send({type: 'progress', id: job.id, step: `generating (message ${sends})`, sent: true, stage});
     // the message really left with its references: our new turn shows them, else stop ChatGPT and fail
     if (withRefs && job.refs?.length) {
       const turn = await waitFor(() => {
@@ -416,6 +426,7 @@ async function run(job) {
   // send, checked: leftovers of an earlier try are removed first; a message that did not leave (references not
   // attached, or still in the composer after the click) is cleared and the whole message is put back once more
   for (let attempt = 1; ; attempt++) {
+    Object.assign(stage, {refs: 0, typed: false, sent: false});
     if (composerImgs() || composerText()) await clearComposer();
     try {
       await attach();
